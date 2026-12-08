@@ -19,7 +19,7 @@ The parser understands pytest's default reporter output:
 import re
 from typing import List, Optional, Tuple
 
-from fixpilot.schemas.diagnostics import DiagnosticEvidence
+from fixpilot.schemas.python import DiagnosticEvidence
 from fixpilot.diagnostics.base import DiagnosticParser, PARSER_REGISTRY
 
 

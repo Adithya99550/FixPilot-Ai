@@ -1,21 +1,8 @@
-"""FixPilot AI Workflow Engine.
+"""FixPilot AI Workflow Engine - Python-only version.
 
-Orchestrates the autonomous debugging and self-healing lifecycle:
-Scan -> Baseline -> Diagnostics -> Investigation -> Planning -> Patching ->
-Approval -> Verification -> Storage/Report.
-
-Key guarantees
---------------
-- The target project's code is executed **inside the Docker sandbox** by
-  default. Running it on the host requires an explicit opt-in
-  (``FIXPILOT_ALLOW_UNSAFE_LOCAL_EXECUTION``) and is never a silent
-  fallback.
-- Every repair attempt works on the *current* state of the disposable
-  workspace: file contents, test output and diagnostics are refreshed before
-  each attempt.
-- Identical patches are never applied twice and the run stops as soon as the
-  verification confirms success.
-- The reported status always reflects the real outcome of the run.
+Orchestrates the autonomous debugging and self-healing lifecycle for Python projects:
+Scan -> Baseline -> Diagnostics -> Static Analysis -> Investigation -> Planning ->
+Patching -> Approval -> Verification -> Storage/Report.
 """
 
 import logging
@@ -27,9 +14,9 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from fixpilot.config import get_config
 from fixpilot.scanner.project_scanner import scan_project, scan_project_detailed
-from fixpilot.sandbox import create_executor
-from fixpilot.sandbox.local_executor import LocalExecutor  # noqa: F401  (re-export)
-from fixpilot.diagnostics import parse_pytest_output, PARSER_REGISTRY
+from fixpilot.sandbox.docker_executor import DockerExecutor, DockerUnavailableError
+from fixpilot.diagnostics import parse_pytest_output
+from fixpilot.diagnostics.static_analyzer import analyze_static
 from fixpilot.llm.provider import BaseLLMProvider, GeminiProvider
 from fixpilot.agents.investigator import Investigator
 from fixpilot.agents.planner import Planner
@@ -39,29 +26,22 @@ from fixpilot.agents.retry_manager import RetryManager
 from fixpilot.patching.validator import PatchApplier
 from fixpilot.storage.database import Storage
 from fixpilot.schemas.execution import ExecutionResult, RunStatus
-from fixpilot.languages import detect_language, detect_test_framework, get_language_config
 
 logger = logging.getLogger("fixpilot.workflow")
 
-#: Maximum number of *identical* invalid patches tolerated before the run
-#: gives up (the model is clearly not able to produce a usable patch).
 MAX_CONSECUTIVE_INVALID_PATCHES = 2
-
-#: How often the model may be asked for a patch before the attempt fails.
-#: A malformed answer is retried with feedback - it is usually a typo in a
-#: hunk header, not a wrong diagnosis.
 MAX_PATCH_GENERATION_ATTEMPTS = 3
 
 
 class WorkflowEngine:
-    """FixPilot end-to-end self-healing workflow orchestrator."""
+    """FixPilot end-to-end self-healing workflow orchestrator for Python."""
 
     def __init__(
         self,
         config: Optional[Dict[str, Any]] = None,
         storage: Optional[Storage] = None,
         llm_provider: Optional[BaseLLMProvider] = None,
-        executor: Optional[Any] = None,
+        executor: Optional[DockerExecutor] = None,
     ):
         self.config = config or get_config()
         self.storage = storage or Storage(
@@ -80,19 +60,14 @@ class WorkflowEngine:
                         api_key=api_key,
                         model=self.config.get("FIXPILOT_MODEL", "gemini-1.5-flash"),
                     )
-                except Exception as exc:  # pragma: no cover - defensive
+                except Exception as exc:
                     logger.warning("Could not initialise the Gemini provider: %s", exc)
                     self.llm_provider = None
             else:
                 self.llm_provider = None
 
-        # Sandbox / Runner setup. The very same policy is used by the CLI and
-        # the dashboard: Docker first, host execution only on explicit opt-in.
-        self.executor = create_executor(self.config, executor=executor)
-
-    # ------------------------------------------------------------------
-    # Public API
-    # ------------------------------------------------------------------
+        # Sandbox setup - Docker only for Python
+        self.executor = executor or DockerExecutor(self.config)
 
     def execute(
         self,
@@ -101,19 +76,7 @@ class WorkflowEngine:
         auto_approve: bool = False,
         apply_to_original: bool = False,
     ) -> Dict[str, Any]:
-        """Execute the full repair workflow on a target project.
-
-        Args:
-            project_path: The project to analyse/repair.
-            analysis_only: Stop after the investigation stage.
-            auto_approve: Skip the interactive patch approval gate.
-            apply_to_original: Deliver a verified patch to the original
-                project (after the repair was verified in the disposable
-                workspace).
-
-        Returns:
-            A dict with at least ``run_id`` and ``status``.
-        """
+        """Execute the full repair workflow on a Python project."""
         project_path = Path(project_path).resolve()
         if not project_path.is_dir():
             raise ValueError(f"Project directory does not exist: {project_path}")
@@ -125,9 +88,11 @@ class WorkflowEngine:
         run_config = dict(self.config)
         run_config["target_path"] = str(project_path)
         run_config["mode"] = "analysis" if analysis_only else "repair"
+        run_config["language"] = "python"
+        run_config["test_framework"] = "pytest"
         self.storage.start_run(run_id, run_config)
 
-        # Create isolated disposable copy so original project is untouched
+        # Create isolated disposable copy
         temp_dir = tempfile.mkdtemp(prefix="fixpilot_work_")
         workspace_path = Path(temp_dir)
         keep_workspace = bool(self.config.get("FIXPILOT_KEEP_WORKSPACE", False))
@@ -150,8 +115,6 @@ class WorkflowEngine:
             return {"run_id": run_id, "status": RunStatus.CANCELLED,
                     "reason": "Cancelled by the user"}
         except Exception as exc:
-            # Never leave a run permanently PENDING: record the failure so
-            # the history and the report stay consistent.
             print(f"\n[!] Workflow failed: {exc}")
             try:
                 self.storage.complete_run(
@@ -173,10 +136,6 @@ class WorkflowEngine:
             else:
                 shutil.rmtree(temp_dir, ignore_errors=True)
 
-    # ------------------------------------------------------------------
-    # Pipeline
-    # ------------------------------------------------------------------
-
     def _run_pipeline(
         self,
         run_id: str,
@@ -185,20 +144,15 @@ class WorkflowEngine:
         analysis_only: bool,
         auto_approve: bool,
     ) -> Dict[str, Any]:
-        print(f"\n[1/6] Scanning project: {project_path}")
+        print(f"\n[1/6] Scanning Python project: {project_path}")
 
-        language, test_framework, test_cmd, build_cmd = self._resolve_toolchain(
-            workspace_path
-        )
+        language = "python"
+        test_framework = "pytest"
+        test_cmd = ["python", "-m", "pytest", "-q"]
+        build_cmd = None
 
-        # The run row is written before the toolchain is detected, so the
-        # detected values are written back here.
         self.storage.set_run_toolchain(
-            run_id,
-            language,
-            test_framework,
-            " ".join(test_cmd),
-            " ".join(build_cmd) if build_cmd else "",
+            run_id, language, test_framework, " ".join(test_cmd), ""
         )
         self.storage.log_event(
             run_id, "SCAN_PROJECT",
@@ -214,24 +168,8 @@ class WorkflowEngine:
             + (scan_data.get("test_files") or [])
         ]
 
-        # Run build command if available (via executor)
-        if build_cmd:
-            print(f"\n[2/6] Running build command: {' '.join(build_cmd)}")
-            build_result = self.executor.run_tests(
-                build_cmd, workspace_path, language=language, build_command=None
-            )
-            if build_result.timed_out:
-                print("ERROR: Build timed out.")
-                return self._finish(
-                    run_id, RunStatus.TIMEOUT, build_result.exit_code,
-                    "Build timed out",
-                )
-            if build_result.exit_code != 0:
-                print(f"Build failed with exit code: {build_result.exit_code}")
-                print(f"Build stderr: {build_result.stderr[:500]}")
-
-        print("\n[3/6] Running baseline tests...")
-        baseline_result = self.executor.run_tests(test_cmd, workspace_path, language=language)
+        print("\n[2/6] Running baseline tests...")
+        baseline_result = self.executor.run_tests(test_cmd, workspace_path)
         self.storage.log_event(
             run_id, "BASELINE_TEST",
             f"Baseline exit code: {baseline_result.exit_code}",
@@ -255,40 +193,54 @@ class WorkflowEngine:
             )
 
         if baseline_result.exit_code == 0:
-            print("Baseline tests passed - no failing tests detected. Nothing to repair.")
-            return self._finish(
-                run_id, RunStatus.SUCCESS, 0, "No failing tests",
-                message="All tests pass",
-                final_result=baseline_result,
-                baseline_exit_code=baseline_result.exit_code,
-            )
+            print("Baseline tests passed - no failing tests detected.")
+            # Still run static analysis for bugs
+            static_result = analyze_static(workspace_path)
+            if static_result.issues_count == 0:
+                return self._finish(
+                    run_id, RunStatus.SUCCESS, 0, "No failing tests and no static issues",
+                    message="All tests pass and no static issues found",
+                    final_result=baseline_result,
+                    baseline_exit_code=baseline_result.exit_code,
+                )
+            print(f"Static analysis found {static_result.issues_count} potential issues.")
 
-        # pytest exits with 5 when it collected no tests at all. There is
-        # nothing to repair and nothing to verify, so do not ask the LLM to
-        # "fix" a project that has no tests. The run is *not* a success:
-        # no test ever ran.
+        # pytest exits with 5 when no tests collected
         if baseline_result.exit_code == 5 and (
             "no tests ran" in (baseline_result.stdout + baseline_result.stderr).lower()
             or "no tests collected" in (baseline_result.stdout + baseline_result.stderr).lower()
         ):
-            print("No tests were collected - the repair cannot be verified.")
-            return self._finish(
-                run_id, RunStatus.NO_TESTS, baseline_result.exit_code,
-                "No tests collected - nothing to verify",
-                message="No tests found; nothing to repair",
-                final_result=baseline_result,
-                baseline_exit_code=baseline_result.exit_code,
-            )
+            print("No tests were collected - running static analysis only.")
+            static_result = analyze_static(workspace_path)
+            if static_result.issues_count == 0:
+                return self._finish(
+                    run_id, RunStatus.NO_TESTS, baseline_result.exit_code,
+                    "No tests collected and no static issues",
+                    message="No tests found and no static issues",
+                    final_result=baseline_result,
+                    baseline_exit_code=baseline_result.exit_code,
+                )
+            # Fall through to investigation with static analysis findings
 
         print(f"Detected test failures (exit code: {baseline_result.exit_code})")
+
+        # Static Analysis
+        print("\n[3/6] Running static analysis...")
+        static_result = analyze_static(workspace_path)
+        self.storage.log_event(
+            run_id, "STATIC_ANALYSIS",
+            f"Found {static_result.issues_count} static issues in {static_result.files_inspected} files",
+            metadata={"issues_count": static_result.issues_count},
+        )
+        print(f"Static analysis: {static_result.summary}")
 
         # Diagnostics & Investigation
         print("\n[4/6] Extracting diagnostics & investigating root cause...")
 
-        diagnostics = self._build_diagnostics(baseline_result, language, test_framework)
+        diagnostics = self._build_diagnostics(baseline_result, static_result)
         self.storage.log_event(
             run_id, "COLLECT_DIAGNOSTICS",
-            f"Collected diagnostics for {language}/{test_framework}",
+            f"Collected diagnostics for Python/pytest",
         )
 
         investigator = Investigator(self.llm_provider)
@@ -299,16 +251,10 @@ class WorkflowEngine:
                 "scan": scan_info,
                 "language": language,
                 "test_framework": test_framework,
-                # The raw runner output is the most valuable evidence the
-                # model gets - without it it only sees a one-line summary.
                 "test_output": diagnostics.get("test_output", ""),
                 "stderr": diagnostics.get("stderr", ""),
                 "affected_files": scan_files,
-                "test_summary": (
-                    f"{test_framework} suite in {workspace_path.name}"
-                    if test_framework
-                    else "unknown test suite"
-                ),
+                "test_summary": f"pytest suite in {workspace_path.name}",
             },
             config=self.config,
         )
@@ -338,13 +284,7 @@ class WorkflowEngine:
         print("\n[5/6] Creating repair plan...")
         planner = Planner()
         plan = planner.create_plan(investigation, self.config, workspace_path=workspace_path)
-        # Add language context to plan
-        plan.language = language
-        plan.test_framework = test_framework
 
-        # A plan without a target file is useless: the repairer would have no
-        # source code to work with. Fall back to the files the failing tests
-        # point at.
         if not plan.files_to_change:
             fallback_files = self._files_from_diagnostics(
                 diagnostics, workspace_path.resolve()
@@ -375,9 +315,6 @@ class WorkflowEngine:
         verifier = Verifier()
         retry_manager = RetryManager(self.config, workspace_path=workspace_path)
 
-        # The repair plan lists files that must not be touched (test files,
-        # protected paths). Enforce it in the patch validator so a repair can
-        # never "fix" a test by editing it.
         applier_config = dict(self.config)
         protected = list(getattr(plan, "files_not_to_change", []) or [])
         if protected:
@@ -393,7 +330,6 @@ class WorkflowEngine:
         seen_patch_hashes: Dict[str, int] = {}
         consecutive_invalid = 0
         verification: Dict[str, Any] = {}
-        #: The patch that was verified successfully (if any).
         verified_patch: str = ""
 
         while attempt_num < retry_manager.max_retries:
@@ -401,26 +337,18 @@ class WorkflowEngine:
             attempt_id = f"att_{run_id}_{attempt_num}"
             print(f"\n--- Attempt {attempt_num}/{retry_manager.max_retries} ---")
 
-            # Always work from the current workspace state: a previous
-            # attempt may already have modified these files.
             file_contents = self._collect_file_contents(
                 workspace_path, plan, current_diagnostics
             )
 
-            # Refresh the diagnostics with the latest test output so the
-            # repairer always works on the freshest evidence.
             current_diagnostics = self._build_diagnostics(
-                current_pre_result, language, test_framework
+                current_pre_result, analyze_static(workspace_path)
             )
             if not file_contents:
-                # The diagnostics were refreshed after the file collection -
-                # try again with the fresh evidence before giving up.
                 file_contents = self._collect_file_contents(
                     workspace_path, plan, current_diagnostics
                 )
 
-            # On a retry, re-investigate with the new evidence and refresh
-            # the plan so the next attempt is based on the current state.
             if attempt_num > 1:
                 investigation = investigator.investigate(
                     diagnostics=current_diagnostics,
@@ -434,8 +362,6 @@ class WorkflowEngine:
                 refreshed_plan = planner.create_plan(
                     investigation, self.config, workspace_path=workspace_path
                 )
-                refreshed_plan.language = language
-                refreshed_plan.test_framework = test_framework
                 if refreshed_plan.files_to_change:
                     plan = refreshed_plan
                     applier_config["protected_paths"] = list(
@@ -444,7 +370,7 @@ class WorkflowEngine:
                     applier = PatchApplier(applier_config)
                     print(f"Updated plan goal: {plan.goal}")
 
-            # ---- Generate the patch ----------------------------------
+            # Generate the patch
             patch_result, generation_error = self._generate_patch_with_feedback(
                 repairer,
                 plan,
@@ -484,7 +410,7 @@ class WorkflowEngine:
                 final_reason = "The repairer did not produce a patch"
                 break
 
-            # ---- Validate the patch ----------------------------------
+            # Validate the patch
             is_valid, validation_msg = applier.validate_patch(
                 patch_result.patch, workspace_path
             )
@@ -512,7 +438,7 @@ class WorkflowEngine:
 
             consecutive_invalid = 0
 
-            # ---- Never apply the same patch twice ---------------------
+            # Never apply the same patch twice
             patch_hash = PatchApplier.patch_hash(patch_result.patch)
             if patch_hash in seen_patch_hashes:
                 print(
@@ -531,7 +457,7 @@ class WorkflowEngine:
                 break
             seen_patch_hashes[patch_hash] = attempt_num
 
-            # ---- Approval gate ---------------------------------------
+            # Approval gate
             approval_required = self.config.get("FIXPILOT_APPROVAL_REQUIRED", True)
             if approval_required and not auto_approve:
                 print(f"\nPatch Preview:\n{patch_result.patch}\n")
@@ -554,7 +480,7 @@ class WorkflowEngine:
                     run_id, "AWAIT_APPROVAL", "Patch auto-approved", level="INFO"
                 )
 
-            # ---- Apply the patch -------------------------------------
+            # Apply the patch
             applied, apply_msg, _backup_path = applier.apply_patch(
                 patch_result.patch, workspace_path, create_backup=True
             )
@@ -573,9 +499,9 @@ class WorkflowEngine:
                 continue
             self.storage.update_attempt(attempt_id, apply_status="APPLIED")
 
-            # ---- Run the tests again ----------------------------------
+            # Run the tests again
             post_result = self.executor.run_tests(
-                test_cmd, workspace_path, language=language
+                test_cmd, workspace_path
             )
             self.storage.log_event(
                 run_id, "POST_PATCH_TEST",
@@ -611,15 +537,11 @@ class WorkflowEngine:
                 break
 
             if v_status == "regression":
-                # A regression is not something a retry can fix blindly.
                 final_status = RunStatus.FAILED
                 final_reason = verification.get("evidence", "Regression detected")
                 break
 
             if verification.get("failure_kind") == "suite_not_executed":
-                # The test suite could not even run after the patch. This is
-                # a patch problem (the tests never executed), so the next
-                # attempt gets the collection error as fresh evidence.
                 print(
                     "The test suite could not be executed after the patch - "
                     "retrying with the new diagnostics."
@@ -633,9 +555,6 @@ class WorkflowEngine:
                 )
                 break
 
-            # "partial" (some tests fixed) and "stop" (no progress yet but
-            # possibly new evidence) are routed through the retry gate. The
-            # gate decides whether another attempt is worthwhile.
             if v_status in ("partial", "stop") and retry_manager.should_retry(
                 verification, attempt_number=attempt_num
             ):
@@ -652,14 +571,13 @@ class WorkflowEngine:
             final_reason = verification.get("evidence", "Repair was not verified")
             break
         else:
-            # The retry limit was reached without a verified repair.
             final_status = RunStatus.FAILED
             final_reason = (
                 f"The retry limit of {retry_manager.max_retries} attempt(s) was "
                 f"reached without a verified repair"
             )
 
-        # ---- Optional delivery of the verified patch ------------------
+        # Optional delivery of the verified patch
         delivery_result: Optional[Dict[str, Any]] = None
         if verified_patch and final_status == RunStatus.SUCCESS:
             delivery_result = self._deliver_verified_patch(
@@ -689,12 +607,7 @@ class WorkflowEngine:
         patch: str,
         protected_paths: List[str],
     ) -> Dict[str, Any]:
-        """Offer the verified patch for delivery to the original project.
-
-        The original project is only touched after a **separate**, explicit
-        user approval. Without that approval nothing is written and the
-        original project stays exactly as it was.
-        """
+        """Offer the verified patch for delivery to the original project."""
         from fixpilot.patching.delivery import deliver_patch
 
         approved = bool(self.config.get("FIXPILOT_APPLY_TO_ORIGINAL", False))
@@ -750,98 +663,12 @@ class WorkflowEngine:
             "rolled_back": result.rolled_back,
         }
 
-    # ------------------------------------------------------------------
-    # Helpers
-    # ------------------------------------------------------------------
-
-    def _resolve_toolchain(
-        self, workspace_path: Path
-    ) -> Tuple[str, str, List[str], Optional[List[str]]]:
-        """Detect language, test framework and the build/test commands."""
-        language = self.config.get("language") or self.config.get("FIXPILOT_LANGUAGE", "")
-        test_framework = self.config.get("test_framework") or self.config.get(
-            "FIXPILOT_TEST_FRAMEWORK", ""
-        )
-        test_command = self.config.get("test_command") or self.config.get(
-            "FIXPILOT_TEST_COMMAND", ""
-        )
-        build_command = self.config.get("build_command") or self.config.get(
-            "FIXPILOT_BUILD_COMMAND", ""
-        )
-
-        if not language:
-            language = detect_language(workspace_path)
-            print(f"Detected language: {language}")
-
-        if not test_framework and language:
-            test_framework = detect_test_framework(workspace_path, language)
-            print(f"Detected test framework: {test_framework}")
-
-        lang_config = get_language_config(language) if language else None
-
-        if test_command:
-            test_cmd = test_command.split() if isinstance(test_command, str) else list(test_command)
-        elif lang_config:
-            test_cmd = lang_config.get_test_command(test_framework, "")
-        else:
-            test_cmd = ["python", "-m", "pytest", "-q"]
-
-        if build_command:
-            build_cmd = (
-                build_command.split()
-                if isinstance(build_command, str)
-                else list(build_command)
-            )
-        elif lang_config and lang_config.build_commands:
-            build_cmd = lang_config.get_build_command()
-        else:
-            build_cmd = None
-
-        # Update config for storage
-        self.config["language"] = language
-        self.config["test_framework"] = test_framework
-        self.config["test_command"] = " ".join(test_cmd)
-        if build_cmd:
-            self.config["build_command"] = " ".join(build_cmd)
-
-        return language, test_framework, test_cmd, build_cmd
-
     def _build_diagnostics(
         self,
         result: ExecutionResult,
-        language: str,
-        test_framework: str,
+        static_result: Any = None,
     ) -> Dict[str, Any]:
         """Parse an execution result into structured diagnostics."""
-        parser = None
-        if language and test_framework:
-            parser = PARSER_REGISTRY.get_parser(language, test_framework)
-
-        if parser:
-            failures = parser.parse(result.stdout, result.stderr)
-            if failures:
-                return {
-                    "test_output": result.stdout,
-                    "stderr": result.stderr,
-                    "traceback": failures[0].traceback,
-                    "failing_test": failures[0].failing_test,
-                    "parsed_failures": failures,
-                }
-            return {
-                "test_output": result.stdout,
-                "stderr": result.stderr,
-                "traceback": result.stderr or result.stdout,
-                "failing_test": "unknown",
-                "parsed_failures": [],
-            }
-
-        # Fallback to the pytest parser, but say so loudly - a silent
-        # fallback would produce "no failures" for every other language.
-        print(
-            "[!] No diagnostic parser matched "
-            f"language='{language}' framework='{test_framework}'. "
-            "Falling back to the pytest parser - diagnostics may be incomplete."
-        )
         failures = parse_pytest_output(result.stdout, result.stderr)
         if failures:
             return {
@@ -851,12 +678,19 @@ class WorkflowEngine:
                 "failing_test": failures[0].failing_test,
                 "parsed_failures": failures,
             }
+
+        # Include static analysis results if no test failures
+        static_bugs = []
+        if static_result:
+            static_bugs = static_result.bugs or []
+
         return {
             "test_output": result.stdout,
             "stderr": result.stderr,
             "traceback": result.stderr or result.stdout,
-            "failing_test": "pytest_suite",
+            "failing_test": "unknown",
             "parsed_failures": [],
+            "static_issues": static_bugs,
         }
 
     @staticmethod
@@ -866,25 +700,7 @@ class WorkflowEngine:
         context: Dict[str, Any],
         max_attempts: int = MAX_PATCH_GENERATION_ATTEMPTS,
     ) -> Tuple[Optional[Any], str]:
-        """Generate a patch, retrying with feedback when the model misbehaves.
-
-        A language model regularly returns a malformed diff (a truncated hunk
-        header, a file section without hunks, ...). Such an answer can be
-        corrected by telling the model what was wrong with it - so the model
-        is asked again with the error as feedback.
-
-        Errors that a second attempt cannot fix (no LLM configured, API
-        error, rate limit) are reported immediately.
-
-        Args:
-            repairer: The repairer agent.
-            plan: The repair plan.
-            context: The context for the repairer.
-            max_attempts: How many times the model may be asked.
-
-        Returns:
-            (patch_result, error_message) - exactly one of them is set.
-        """
+        """Generate a patch, retrying with feedback when the model misbehaves."""
         feedback = ""
         last_error = ""
         for attempt in range(1, max_attempts + 1):
@@ -913,18 +729,7 @@ class WorkflowEngine:
         plan: Any,
         diagnostics: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, str]:
-        """Read the current on-disk content of every file the repair needs.
-
-        The files of the repair plan are the primary source. When the plan is
-        empty (for example because the investigation produced no usable
-        hypothesis) the files referenced by the diagnostics are used instead,
-        so the repairer is never asked to work without any context.
-
-        The file names come from the repair plan, which is derived from
-        LLM-supplied evidence, so every path is resolved and confined to the
-        disposable workspace before it is read. A path that escapes the
-        workspace is skipped - it must never be read and shipped to the model.
-        """
+        """Read the current on-disk content of every file the repair needs."""
         contents: Dict[str, str] = {}
         try:
             root = Path(workspace_path).resolve()
@@ -940,7 +745,6 @@ class WorkflowEngine:
         for file_name in targets:
             try:
                 target_f = (root / str(file_name)).resolve()
-                # Confine the read to the disposable workspace.
                 if not target_f.is_relative_to(root):
                     continue
                 if target_f.exists() and target_f.is_file():
@@ -955,12 +759,7 @@ class WorkflowEngine:
         root: Path,
         limit: int = 3,
     ) -> List[str]:
-        """Derive candidate source files from the parsed diagnostics.
-
-        This keeps the repairer useful even when the investigation produced
-        no usable hypothesis: the files that the failing tests point at are
-        the most likely place of the bug.
-        """
+        """Derive candidate source files from the parsed diagnostics."""
         from fixpilot.agents.planner import _map_test_to_source
 
         candidates: List[str] = []
@@ -972,7 +771,11 @@ class WorkflowEngine:
                 elif reference and reference not in candidates:
                     candidates.append(reference)
 
-        # Only keep files that really exist inside the workspace.
+        # Also check static issues
+        for bug in diagnostics.get("static_issues", []) or []:
+            if bug.file_path and bug.file_path not in candidates:
+                candidates.append(bug.file_path)
+
         existing: List[str] = []
         for candidate in candidates:
             try:
@@ -987,11 +790,7 @@ class WorkflowEngine:
     def _ask_for_approval(
         prompt: str = "Approve and apply this patch? [y/N]: "
     ) -> bool:
-        """Ask the user for approval.
-
-        A closed stdin (EOF) or a Ctrl+C is treated as a *rejection* - the
-        safe default when no human is available to answer.
-        """
+        """Ask the user for approval."""
         try:
             answer = input(prompt)
         except (EOFError, KeyboardInterrupt):

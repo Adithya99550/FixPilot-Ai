@@ -1,4 +1,4 @@
-"""FixPilot AI LLM provider abstraction.
+"""FixPilot AI LLM provider abstraction - Python-only version.
 
 Responsibilities:
 - Define the provider interface/contract for LLM interactions.
@@ -10,15 +10,8 @@ Responsibilities:
 
 from abc import ABC, abstractmethod
 from typing import Any, Dict, Optional
-
-
-# The `google.generativeai` package is deprecated in favour of `google-genai`.
-# It still works, but importing it prints a multi-line warning on every CLI
-# invocation, which drowns out the actual command output.
 import warnings
 
-# NOTE: the warning message starts with newlines, so the pattern has to be
-# able to cross line boundaries (``.`` does not match "\n").
 warnings.filterwarnings(
     "ignore",
     message=r"[\s\S]*google\.generativeai[\s\S]*",
@@ -98,23 +91,12 @@ class BaseLLMProvider(ABC):
         pass
 
     def validate_response(self, response: str) -> bool:
-        """Validate that the provider response is well-formed.
-
-        Args:
-            response: The raw text response from the LLM.
-
-        Returns:
-            True if the response appears valid, False otherwise.
-        """
+        """Validate that the provider response is well-formed."""
         return response is not None and len(response.strip()) > 0
 
 
 class GeminiProvider(BaseLLMProvider):
-    """Gemini API provider implementation.
-
-    Wraps the Google Gemini API with proper error handling,
-    prompt formatting, and structured output support.
-    """
+    """Gemini API provider implementation for Python bug fixing."""
 
     def __init__(self, api_key: str, model: str = "gemini-1.5-flash"):
         """Initialize the Gemini provider.
@@ -127,7 +109,6 @@ class GeminiProvider(BaseLLMProvider):
 
         self._api_key = api_key or os.getenv("GEMINI_API_KEY", "")
         self._model = model
-        # Check if genai is available
         try:
             import google.generativeai as genai
 
@@ -179,33 +160,15 @@ class GeminiProvider(BaseLLMProvider):
         temperature: float = 0.7,
         max_tokens=None,
     ) -> Dict[str, Any]:
-        """Generate structured output from Gemini API.
-
-        Args:
-            prompt: The prompt to send to the LLM.
-            output_schema: Pydantic model class for expected output.
-            temperature: Sampling temperature (0-1).
-            max_tokens: Maximum tokens to generate.
-
-        Returns:
-            Dict validated against the output_schema.
-
-        Raises:
-            LLMProviderError: If the provider fails or output is invalid.
-        """
+        """Generate structured output from Gemini API."""
         raw_response = self.generate(prompt, temperature, max_tokens)
 
-        # Try to parse the response as the expected schema
         try:
-            # Attempt to parse as JSON if the schema expects it
             import json
 
-            # Try parsing the raw response
             try:
                 parsed = json.loads(raw_response)
             except json.JSONDecodeError:
-                # If not JSON, try to extract JSON from the response
-                # Look for the first { ... } block
                 start = raw_response.find("{")
                 end = raw_response.rfind("}") + 1
                 if start >= 0 and end > start:
@@ -216,13 +179,9 @@ class GeminiProvider(BaseLLMProvider):
                         "Could not find JSON in LLM response"
                     )
 
-            # Validate against the schema - this is a simplified validation
-            # In a full implementation, would use pydantic's model_validate
             if isinstance(parsed, dict):
                 model_fields = getattr(output_schema, "model_fields", None)
                 if model_fields is None:
-                    # No Pydantic schema was supplied (e.g. `dict`), so the
-                    # caller wants the raw parsed object.
                     return parsed
                 return {k: v for k, v in parsed.items() if k in model_fields}
             return parsed

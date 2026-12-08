@@ -4,10 +4,10 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fixpilot"
-version = "0.1.0"
-description = "FixPilot AI: Autonomous Software Debugging & Self-Healing Agent"
+version = "1.0.0"
+description = "FixPilot AI: Python Bug Fixer - Fix any Python bug (failing tests + static analysis)"
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.10"
 license = {text = "MIT"}
 dependencies = [
     "pydantic>=2.5",

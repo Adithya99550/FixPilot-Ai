@@ -1,10 +1,10 @@
-"""FixPilot AI project scanner.
+"""FixPilot AI project scanner - Python-only version.
 
 Responsibilities:
 - Validate target path.
 - Identify Python project structure.
 - Detect Git repository and working-tree state.
-- Detect likely test configuration.
+- Detect pytest configuration.
 - Identify test files using safe, non-executing discovery.
 - Read relevant source files within configured limits.
 - Exclude secrets, binary files, generated files, caches, and oversized files.
@@ -54,34 +54,10 @@ EXCLUDE_EXTENSIONS = {
     ".wav",
     ".ogg",
     ".flac",
-    ".exe",
-    ".dll",
-    ".sys",
 }
 
-EXCLUDE_FILENAMES = {
-    "setup.py",
-    "setup.cfg",
-    "pyproject.toml",
-    "requirements.txt",
-    "requirements-dev.txt",
-    "Makefile",
-    "Dockerfile",
-}
-
-# Source extensions FixPilot understands across the supported languages.
-SOURCE_EXTENSIONS = {
-    ".py",
-    ".js",
-    ".jsx",
-    ".mjs",
-    ".cjs",
-    ".ts",
-    ".tsx",
-    ".go",
-    ".rs",
-    ".java",
-}
+# Python-only source extensions
+SOURCE_EXTENSIONS = {".py"}
 
 
 def is_excluded_path(path: Path, project_root: Path) -> bool:
@@ -102,11 +78,6 @@ def is_excluded_path(path: Path, project_root: Path) -> bool:
     if path.suffix.lower() in EXCLUDE_EXTENSIONS:
         return True
 
-    filename = path.name.lower()
-    for pattern in EXCLUDE_FILENAMES:
-        if pattern.lower() in filename:
-            return True
-
     if path.name.startswith(".") and path.suffix == "":
         return True
 
@@ -114,16 +85,7 @@ def is_excluded_path(path: Path, project_root: Path) -> bool:
 
 
 def scan_project_detailed(project_path: Path, config: dict) -> dict:
-    """Scan a project and return a structured inventory.
-
-    Args:
-        project_path: Root directory of the project to scan.
-        config: Configuration dictionary (size limits, test command).
-
-    Returns:
-        Dict with keys: target, source_files, test_files, config_files,
-        total_lines, test_command, error.
-    """
+    """Scan a Python project and return a structured inventory."""
     project_root = Path(project_path).resolve()
 
     result = {
@@ -173,9 +135,6 @@ def _collect_file(entry: Path, project_root: Path, result: dict, max_bytes: int)
 
     try:
         suffix = entry.suffix.lower()
-        # Always use POSIX style separators so the reported paths are
-        # identical on Windows, Linux and macOS (they are also the paths
-        # used inside unified diffs and repair plans).
         rel_path = entry.relative_to(project_root).as_posix()
 
         if suffix in SOURCE_EXTENSIONS:
@@ -228,7 +187,7 @@ def _walk_directory(
 
 
 def scan_project(project_path: Path, config: dict) -> str:
-    """Scan a project and return a human readable inventory summary."""
+    """Scan a Python project and return a human readable inventory summary."""
     data = scan_project_detailed(project_path, config)
 
     if data["error"]:
@@ -272,59 +231,22 @@ def scan_project(project_path: Path, config: dict) -> str:
     return summary
 
 
-
 def _should_skip_file(path: Path) -> bool:
     """Determine if a file should be skipped during scanning."""
     if path.suffix.lower() in EXCLUDE_EXTENSIONS:
         return True
     filename = path.name.lower()
-    for pattern in EXCLUDE_FILENAMES:
-        if pattern.lower() in filename:
-            return True
-    return False
-
-
-def _is_test_file(path: Path) -> bool:
-    """Check if a file is a test file."""
-    name = path.name.lower()
-    if name.startswith("test_") or name.endswith("_test.py"):
-        return True
-    parts = path.parts
-    if "test" in parts:
-        return True
     return False
 
 
 def _is_test_file_path(rel_path: str) -> bool:
-    """Check if a relative path is a test file (multi-language)."""
+    """Check if a relative path is a Python test file."""
     path = Path(rel_path)
     name = path.name.lower()
     suffix = path.suffix.lower()
-    parts = [p.lower() for p in path.parts]
 
-    # Python: test_*.py / *_test.py
     if suffix == ".py":
         return name.startswith("test_") or name.endswith("_test.py")
-
-    # JavaScript / TypeScript: *.test.js, *.spec.ts, ...
-    if suffix in {".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx"}:
-        stem = name[: -len(suffix)] if name.endswith(suffix) else name
-        if ".test." in stem or ".spec." in stem:
-            return True
-        return name.startswith("test_") or name.endswith((".test.js", ".spec.js"))
-
-    # Go: *_test.go
-    if suffix == ".go":
-        return name.endswith("_test.go")
-
-    # Rust: anything under a tests/ directory
-    if suffix == ".rs":
-        return "tests" in parts
-
-    # Java: *Test.java, *Tests.java, *TestCase.java, *IT.java
-    if suffix == ".java":
-        base = name[: -len(suffix)]
-        return base.endswith(("test", "tests", "testcase", "it"))
 
     return False
 
@@ -342,11 +264,6 @@ def _count_file_lines(path: Path, max_bytes: int) -> int:
             return content.count("\n") + 1
     except (OSError, UnicodeDecodeError):
         return 0
-
-
-def _count_python_file_lines(path: Path, max_bytes: int) -> int:
-    """Count lines in a Python file, respecting size limits."""
-    return _count_file_lines(path, max_bytes)
 
 
 def _is_python_metadata(path: Path) -> bool:

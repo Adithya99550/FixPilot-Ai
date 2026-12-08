@@ -6,7 +6,7 @@ Defines the abstract base class for diagnostic parsers.
 from abc import ABC, abstractmethod
 from typing import List, Optional
 
-from fixpilot.schemas.diagnostics import DiagnosticEvidence
+from fixpilot.schemas.python import DiagnosticEvidence
 
 
 class DiagnosticParser(ABC):

@@ -1,13 +1,10 @@
-"""FixPilot AI diagnostics module."""
+"""FixPilot AI diagnostics module - Python-only version."""
 
 from fixpilot.diagnostics.pytest_parser import parse_pytest_output, PytestParser
 from fixpilot.diagnostics.traceback_parser import parse_traceback
 from fixpilot.diagnostics.redaction import redact_sensitive_data
 from fixpilot.diagnostics.base import DiagnosticParser, ParserRegistry, PARSER_REGISTRY
-from fixpilot.diagnostics.jest_parser import JestParser
-from fixpilot.diagnostics.go_test_parser import GoTestParser
-from fixpilot.diagnostics.cargo_test_parser import CargoTestParser
-from fixpilot.diagnostics.junit_parser import JUnitParser
+from fixpilot.diagnostics.static_analyzer import analyze_static, StaticAnalyzer
 
 __all__ = [
     "parse_pytest_output",
@@ -17,8 +14,6 @@ __all__ = [
     "ParserRegistry",
     "PARSER_REGISTRY",
     "PytestParser",
-    "JestParser",
-    "GoTestParser",
-    "CargoTestParser",
-    "JUnitParser",
+    "analyze_static",
+    "StaticAnalyzer",
 ]

@@ -71,12 +71,6 @@ def _is_test_path(rel_path: str) -> bool:
         return True
     if name.startswith("test_") or name.endswith("_test.py"):
         return True
-    if name.endswith(".test.js") or name.endswith(".spec.js"):
-        return True
-    if name.endswith(".test.ts") or name.endswith(".spec.ts"):
-        return True
-    if name.endswith("_test.go") or name.endswith("test.java"):
-        return True
     return False
 
 

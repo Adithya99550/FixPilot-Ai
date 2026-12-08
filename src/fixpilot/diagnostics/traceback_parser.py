@@ -9,7 +9,7 @@ Responsibilities:
 
 import re
 from pathlib import Path
-from fixpilot.schemas.diagnostics import DiagnosticEvidence
+from fixpilot.schemas.python import DiagnosticEvidence
 
 
 def parse_traceback(output: str) -> DiagnosticEvidence:
