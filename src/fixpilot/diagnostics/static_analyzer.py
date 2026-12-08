@@ -50,7 +50,7 @@ class StaticAnalyzer:
             bugs=self.bugs,
             issues_count=len(self.bugs),
             files_inspected=files_inspected,
-            lines_checke=lines_checked,
+            lines_checked=lines_checked,
         )
 
     def _is_excluded(self, path: Path, root: Path) -> bool:
@@ -107,9 +107,9 @@ class StaticAnalyzer:
             # 4. Unreachable code after return/raise/break/continue
             self._check_unreachable(rel_path, lines, node)
 
-            # 5. Accessing dict key without check
-            if isinstance(node, ast.Subscript):
-                if isinstance(node.value, ast.Name):
+            # 5. Accessing dict key without check (only string-key reads, not assignments/list slices)
+            if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load):
+                if isinstance(node.value, ast.Name) and isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, str):
                     self._add_bug(rel_path, node.lineno, "DictKeyAccess",
                         f"Direct dict key access '{ast.unparse(node) if hasattr(ast, 'unparse') else '...'}' may raise KeyError",
                         "Use .get() or check 'key in dict' first",
@@ -163,8 +163,23 @@ class StaticAnalyzer:
 
     def _check_unreachable(self, rel_path: str, lines: list[str], node: ast.AST):
         """Check for unreachable code after return/raise/break/continue."""
-        # This is a simplified check - real implementation needs control flow analysis
-        pass
+        terminators = (ast.Return, ast.Raise, ast.Break, ast.Continue)
+        for attr in ("body", "orelse", "finalbody"):
+            stmts = getattr(node, attr, None)
+            if not isinstance(stmts, list) or len(stmts) < 2:
+                continue
+            for idx, stmt in enumerate(stmts[:-1]):
+                if isinstance(stmt, terminators):
+                    next_stmt = stmts[idx + 1]
+                    self._add_bug(
+                        rel_path,
+                        next_stmt.lineno,
+                        "UnreachableCode",
+                        f"Unreachable code after '{type(stmt).__name__.lower()}' statement",
+                        "Remove or refactor dead code after control-flow terminator",
+                        "medium",
+                    )
+                    break
 
     def _add_bug(self, file_path: str, line: int, bug_type: str,
                  description: str, evidence: str, severity: str):

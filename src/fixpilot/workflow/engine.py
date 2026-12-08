@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from fixpilot.config import get_config
 from fixpilot.scanner.project_scanner import scan_project, scan_project_detailed
+from fixpilot.sandbox import create_executor
 from fixpilot.sandbox.docker_executor import DockerExecutor, DockerUnavailableError
 from fixpilot.diagnostics import parse_pytest_output
 from fixpilot.diagnostics.static_analyzer import analyze_static
@@ -66,8 +67,8 @@ class WorkflowEngine:
             else:
                 self.llm_provider = None
 
-        # Sandbox setup - Docker only for Python
-        self.executor = executor or DockerExecutor(self.config)
+        # Sandbox setup - Docker preferred; unsafe local fallback only if explicitly enabled
+        self.executor = create_executor(self.config, executor)
 
     def execute(
         self,
@@ -192,6 +193,7 @@ class WorkflowEngine:
                 baseline_exit_code=baseline_result.exit_code,
             )
 
+        static_result = None
         if baseline_result.exit_code == 0:
             print("Baseline tests passed - no failing tests detected.")
             # Still run static analysis for bugs
@@ -204,12 +206,11 @@ class WorkflowEngine:
                     baseline_exit_code=baseline_result.exit_code,
                 )
             print(f"Static analysis found {static_result.issues_count} potential issues.")
-
-        # pytest exits with 5 when no tests collected
-        if baseline_result.exit_code == 5 and (
+        elif baseline_result.exit_code == 5 and (
             "no tests ran" in (baseline_result.stdout + baseline_result.stderr).lower()
             or "no tests collected" in (baseline_result.stdout + baseline_result.stderr).lower()
         ):
+            # pytest exits with 5 when no tests collected
             print("No tests were collected - running static analysis only.")
             static_result = analyze_static(workspace_path)
             if static_result.issues_count == 0:
@@ -221,12 +222,13 @@ class WorkflowEngine:
                     baseline_exit_code=baseline_result.exit_code,
                 )
             # Fall through to investigation with static analysis findings
+        else:
+            print(f"Detected test failures (exit code: {baseline_result.exit_code})")
 
-        print(f"Detected test failures (exit code: {baseline_result.exit_code})")
-
-        # Static Analysis
+        # Static Analysis (reuse result if already computed above)
         print("\n[3/6] Running static analysis...")
-        static_result = analyze_static(workspace_path)
+        if static_result is None:
+            static_result = analyze_static(workspace_path)
         self.storage.log_event(
             run_id, "STATIC_ANALYSIS",
             f"Found {static_result.issues_count} static issues in {static_result.files_inspected} files",

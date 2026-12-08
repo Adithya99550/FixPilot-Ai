@@ -7,13 +7,16 @@ The sandbox package owns the *execution* boundary of FixPilot:
 import logging
 from typing import Any, Dict, Optional
 
+from fixpilot.config import is_unsafe_local_execution_allowed
 from fixpilot.sandbox.docker_executor import DockerExecutor, DockerUnavailableError
+from fixpilot.sandbox.local_executor import LocalExecutor
 
 logger = logging.getLogger("fixpilot.sandbox")
 
 __all__ = [
     "DockerExecutor",
     "DockerUnavailableError",
+    "LocalExecutor",
     "create_executor",
 ]
 
@@ -25,18 +28,8 @@ def create_executor(
     """Select the executor used to run the target project's code.
 
     Policy: Docker is the default and preferred mode. If Docker is not available,
-    a DockerUnavailableError is raised. FixPilot never silently falls back to
-    executing untrusted code on the host.
-
-    Args:
-        config: FixPilot configuration dictionary.
-        executor: Optional pre-built executor (used by tests).
-
-    Returns:
-        The executor instance to use.
-
-    Raises:
-        DockerUnavailableError: If Docker sandbox is unavailable.
+    a DockerUnavailableError is raised unless the operator explicitly enabled
+    FIXPILOT_ALLOW_UNSAFE_LOCAL_EXECUTION.
     """
     if executor is not None:
         return executor
@@ -48,8 +41,16 @@ def create_executor(
         logger.info("Using Docker sandbox executor for target code execution.")
         return docker_exec
 
+    if is_unsafe_local_execution_allowed(config):
+        logger.warning(
+            "Docker unavailable; falling back to UNSAFE LocalExecutor because "
+            "FIXPILOT_ALLOW_UNSAFE_LOCAL_EXECUTION is enabled."
+        )
+        return LocalExecutor(config)
+
     raise DockerUnavailableError(
         "Docker sandbox is unavailable. "
         "Refusing to execute target project code on the host. "
-        "Install/enable Docker to run FixPilot."
+        "Install/enable Docker to run FixPilot (or set "
+        "FIXPILOT_ALLOW_UNSAFE_LOCAL_EXECUTION=true to run locally)."
     )
