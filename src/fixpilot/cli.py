@@ -55,6 +55,11 @@ def main():
         action="store_true",
         help="Auto-approve patches without interactive prompt",
     )
+    parser_run.add_argument(
+        "--apply-to-original",
+        action="store_true",
+        help="Apply the verified patch to the original project (requires approval)",
+    )
     parser_run.set_defaults(func=cmd_run)
 
     args = parser.parse_args()
@@ -138,6 +143,7 @@ def cmd_run(args, config):
             project_path=project_path,
             analysis_only=analysis_only,
             auto_approve=args.yes,
+            apply_to_original=args.apply_to_original,
         )
     except DockerUnavailableError as e:
         print("=" * 60)

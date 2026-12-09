@@ -63,33 +63,64 @@ fixpilot doctor
 # Version
 fixpilot version
 
-# Run repair workflow
+# Run repair workflow (various modes)
 fixpilot run <project-path-or-github-url>
 fixpilot run <project-path> --analysis-only
 fixpilot run <project-path> --yes
+fixpilot run <project-path> --apply-to-original
 
 # Dashboard
 streamlit run src/fixpilot/dashboard.py
 ```
 
-### Exit codes
+### Exit Codes
 
 | Command | `0` | `1` | `2` |
 |---------|-----|-----|-----|
 | `fixpilot run` | Repair verified, or no tests to repair | Repair not verified / workflow failed | Run blocked because the Docker sandbox was unavailable |
 
-## Advanced Options
+### Complete `fixpilot run` Options Reference
+
+| Flag | Alias | Description |
+|------|-------|-------------|
+| `--analysis-only` | | Run analysis only — no patches generated or applied |
+| `--yes` | `-y` | Auto-approve all patches in the disposable workspace (skips Stage 1 prompts) |
+| `--apply-to-original` | | After successful verification, offer to apply the patch to the original project (Stage 2 prompt) |
+
+### Common Usage Patterns
 
 ```bash
-# Apply the verified patch to the original project (requires approval)
-fixpilot run <project-path> --apply-to-original
+# 1. Quick health check
+fixpilot doctor
 
-# Analysis-only mode (no patches generated or applied)
-fixpilot run <project-path> --analysis-only
+# 2. Dry-run analysis only (no changes anywhere)
+fixpilot run my_project --analysis-only
 
-# Auto-approve patches
-fixpilot run <project-path> --yes
+# 3. Standard repair in isolated workspace (prompts before each patch attempt)
+fixpilot run my_project
+
+# 4. Non-interactive repair in workspace (auto-approves patches in sandbox)
+fixpilot run my_project -y
+
+# 5. Full workflow: repair + prompt to apply verified fix to original project
+fixpilot run my_project --apply-to-original
+
+# 6. Fully automated: repair + auto-apply to original (no prompts at all)
+fixpilot run my_project -y --apply-to-original
+
+# 7. Run on a GitHub repository (clones, repairs, reports)
+fixpilot run https://github.com/user/repo
+
+# 8. Run on GitHub with auto-apply to local clone
+fixpilot run https://github.com/user/repo -y --apply-to-original
 ```
+
+### Two-Stage Approval Flow
+
+| Stage | When | Prompt | Controlled By |
+|-------|------|--------|---------------|
+| **Stage 1** | Before each patch attempt in disposable workspace | `Approve and apply this patch? [y/N]:` | `--yes` / `-y` skips |
+| **Stage 2** | After patch verified (tests pass), before writing to original project | `Apply the verified patch to the ORIGINAL project? [y/N]:` | `--apply-to-original` triggers |
 
 ## Static Analysis Rules
 
