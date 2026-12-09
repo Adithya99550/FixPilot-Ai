@@ -10,6 +10,8 @@ Responsibilities:
 """
 
 import logging
+import os
+import platform
 import subprocess
 import time
 import uuid
@@ -56,6 +58,114 @@ class DockerExecutor:
     def _check_docker_available(self) -> bool:
         """Backwards compatible alias."""
         return self.is_available()
+
+    def ensure_docker_running(self, timeout: int = 30, auto_start: bool = True) -> bool:
+        """
+        Ensure Docker daemon is running. If not running and auto_start is True,
+        attempt to start Docker Desktop and wait for it to become available.
+
+        Args:
+            timeout: Maximum seconds to wait for Docker to become available.
+            auto_start: Whether to attempt auto-starting Docker Desktop.
+
+        Returns:
+            True if Docker is available (either already or after start), False otherwise.
+        """
+        # First check if already available
+        if self.is_available():
+            logger.info("Docker daemon is already running")
+            return True
+
+        if not auto_start:
+            logger.warning("Docker daemon is not available and auto_start is disabled")
+            return False
+
+        logger.info("Docker daemon not available, attempting to start Docker Desktop...")
+        self._start_docker_desktop()
+
+        # Poll for Docker availability
+        start_time = time.time()
+        poll_interval = 2  # seconds
+
+        while time.time() - start_time < timeout:
+            time.sleep(poll_interval)
+            if self.is_available():
+                logger.info("Docker daemon started successfully")
+                return True
+
+        logger.error(f"Docker daemon did not become available within {timeout} seconds")
+        return False
+
+    def _start_docker_desktop(self) -> None:
+        """Attempt to start Docker Desktop based on the operating system."""
+        system = platform.system().lower()
+
+        try:
+            if system == "windows":
+                self._start_docker_windows()
+            elif system == "darwin":
+                self._start_docker_macos()
+            elif system == "linux":
+                self._start_docker_linux()
+            else:
+                logger.warning(f"Unsupported OS for auto-start: {system}")
+        except Exception as e:
+            logger.error(f"Failed to start Docker Desktop: {e}")
+
+    def _start_docker_windows(self) -> None:
+        """Start Docker Desktop on Windows."""
+        # Common Docker Desktop installation paths
+        possible_paths = [
+            r"C:\Program Files\Docker\Docker\Docker Desktop.exe",
+            r"C:\Program Files\Docker\Docker\Docker Desktop.exe",
+            os.path.expandvars(r"%LOCALAPPDATA%\Docker\Docker\Docker Desktop.exe"),
+        ]
+
+        docker_path = None
+        for path in possible_paths:
+            if os.path.exists(path):
+                docker_path = path
+                break
+
+        if docker_path:
+            logger.info(f"Launching Docker Desktop from: {docker_path}")
+            subprocess.Popen([docker_path], shell=False)
+        else:
+            # Try using 'start' command which uses the registered protocol handler
+            logger.info("Docker Desktop path not found, trying 'start docker' protocol")
+            subprocess.Popen(["start", "docker://"], shell=True)
+
+    def _start_docker_macos(self) -> None:
+        """Start Docker Desktop on macOS."""
+        docker_app = "/Applications/Docker.app"
+        if os.path.exists(docker_app):
+            logger.info(f"Launching Docker Desktop from: {docker_app}")
+            subprocess.Popen(["open", "-a", "Docker"], shell=False)
+        else:
+            logger.warning("Docker.app not found in /Applications")
+
+    def _start_docker_linux(self) -> None:
+        """Start Docker daemon on Linux."""
+        # Try systemctl first (most common)
+        try:
+            result = subprocess.run(
+                ["systemctl", "is-active", "docker"],
+                capture_output=True,
+                timeout=5,
+                shell=False,
+            )
+            if result.returncode == 0:
+                logger.info("Docker service is already active")
+                return
+        except (FileNotFoundError, subprocess.TimeoutExpired):
+            pass
+
+        # Try starting via systemctl
+        try:
+            logger.info("Attempting to start Docker service via systemctl...")
+            subprocess.Popen(["systemctl", "start", "docker"], shell=False)
+        except FileNotFoundError:
+            logger.warning("systemctl not available, cannot auto-start Docker on Linux")
 
     def build_run_command(
         self,

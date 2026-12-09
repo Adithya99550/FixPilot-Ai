@@ -52,13 +52,23 @@ The command set is:
 
 | Command | Purpose |
 |---------|---------|
+| `fixpilot` | Show banner with quick-start guide (no args) |
 | `fixpilot version` | Print the FixPilot version |
-| `fixpilot doctor` | Check environment, config and sandbox policy |
+| `fixpilot doctor` | Check environment, config, sandbox policy, **auto-start Docker** |
+| `fixpilot start-docker` | **Start Docker Desktop and wait for daemon** |
 | `fixpilot run <path-or-url>` | Run the full repair workflow |
 
 ```bash
-# Environment & System Doctor
+# Show banner / quick-start guide
+fixpilot
+
+# Environment & System Doctor (with Docker auto-start)
 fixpilot doctor
+
+# Start Docker Desktop explicitly
+fixpilot start-docker
+fixpilot start-docker --timeout 60
+fixpilot start-docker --no-auto-start
 
 # Version
 fixpilot version
@@ -87,31 +97,41 @@ streamlit run src/fixpilot/dashboard.py
 | `--yes` | `-y` | Auto-approve all patches in the disposable workspace (skips Stage 1 prompts) |
 | `--apply-to-original` | | After successful verification, offer to apply the patch to the original project (Stage 2 prompt) |
 
+### `fixpilot start-docker` Options
+
+| Flag | Description |
+|------|-------------|
+| `--timeout` | Maximum seconds to wait for Docker to start (default: 30) |
+| `--no-auto-start` | Only check Docker status, do not attempt to start Docker Desktop |
+
 ### Common Usage Patterns
 
 ```bash
-# 1. Quick health check
+# 1. Quick health check (auto-starts Docker if needed)
 fixpilot doctor
 
-# 2. Dry-run analysis only (no changes anywhere)
+# 2. Explicitly start Docker Desktop
+fixpilot start-docker
+
+# 3. Dry-run analysis only (no changes anywhere)
 fixpilot run my_project --analysis-only
 
-# 3. Standard repair in isolated workspace (prompts before each patch attempt)
+# 4. Standard repair in isolated workspace (prompts before each patch attempt)
 fixpilot run my_project
 
-# 4. Non-interactive repair in workspace (auto-approves patches in sandbox)
+# 5. Non-interactive repair in workspace (auto-approves patches in sandbox)
 fixpilot run my_project -y
 
-# 5. Full workflow: repair + prompt to apply verified fix to original project
+# 6. Full workflow: repair + prompt to apply verified fix to original project
 fixpilot run my_project --apply-to-original
 
-# 6. Fully automated: repair + auto-apply to original (no prompts at all)
+# 7. Fully automated: repair + auto-apply to original (no prompts at all)
 fixpilot run my_project -y --apply-to-original
 
-# 7. Run on a GitHub repository (clones, repairs, reports)
+# 8. Run on a GitHub repository (clones, repairs, reports)
 fixpilot run https://github.com/user/repo
 
-# 8. Run on GitHub with auto-apply to local clone
+# 9. Run on GitHub with auto-apply to local clone
 fixpilot run https://github.com/user/repo -y --apply-to-original
 ```
 
@@ -121,6 +141,16 @@ fixpilot run https://github.com/user/repo -y --apply-to-original
 |-------|------|--------|---------------|
 | **Stage 1** | Before each patch attempt in disposable workspace | `Approve and apply this patch? [y/N]:` | `--yes` / `-y` skips |
 | **Stage 2** | After patch verified (tests pass), before writing to original project | `Apply the verified patch to the ORIGINAL project? [y/N]:` | `--apply-to-original` triggers |
+
+### Docker Auto-Start Behavior
+
+Both `fixpilot doctor` and `fixpilot run` automatically attempt to start Docker Desktop if the daemon is not reachable:
+
+- **Windows**: Launches `Docker Desktop.exe` from standard install paths or via `start docker://`
+- **macOS**: Opens `/Applications/Docker.app` via `open -a Docker`
+- **Linux**: Attempts `systemctl start docker`
+
+The auto-start polls for daemon readiness (up to 30s by default, configurable via `--timeout` on `start-docker`). If Docker cannot be started, the run is **blocked** (exit code 2) — target code is never executed on the host.
 
 ## Static Analysis Rules
 
